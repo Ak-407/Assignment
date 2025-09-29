@@ -1,0 +1,109 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>ToDo App - GraphQL + Keycloak</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 800px; margin: 40px auto; }
+    .todo { border: 1px solid #ddd; padding: 12px; margin-bottom: 8px; border-radius: 6px; }
+    .kit { margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <h1>ToDo App (GraphQL + Keycloak)</h1>
+
+  <p>
+    <button onclick="login()">Login with Keycloak</button>
+    <button onclick="logout()">Logout</button>
+  </p>
+
+  <div id="authInfo" class="kit">Not authenticated</div>
+
+  <h2>Add Todo</h2>
+  <div>
+    <input id="title" placeholder="Title"/>
+    <input id="time" type="datetime-local"/>
+    <br/>
+    <textarea id="description" placeholder="Description"></textarea><br/>
+    <input id="image" placeholder="Image URL (Pro only)"/><br/>
+    <button onclick="addTodo()">Add</button>
+  </div>
+
+  <h2>Your Todos</h2>
+  <div id="todos"></div>
+
+  <h3>Buy Pro License</h3>
+  <p>Pro users can attach an image URL while creating todos. This triggers Stripe checkout (test mode).</p>
+  <button onclick="buyPro()">Buy Pro (Test)</button>
+
+<script>
+const KEYCLOAK_BASE = "{{ keycloak_base }}";
+const REALM = "{{ realm }}";
+const CLIENT_ID = "{{ client_id }}";
+const REDIRECT = "{{ redirect_uri }}";
+
+function login() {
+  // direct Keycloak login page (opens Keycloak login; for test/demo only)
+  const url = `${KEYCLOAK_BASE}/realms/${REALM}/protocol/openid-connect/auth?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(REDIRECT)}&response_type=token&scope=openid`;
+  window.open(url, "_blank");
+}
+
+function logout() {
+  localStorage.removeItem("access_token");
+  updateAuthDisplay();
+}
+
+function updateAuthDisplay() {
+  const token = localStorage.getItem("access_token");
+  document.getElementById("authInfo").innerText = token ? "Authenticated (token in localStorage)" : "Not authenticated";
+  if (token) fetchTodos();
+}
+
+function graphQLRequest(query, variables) {
+  const token = localStorage.getItem("access_token");
+  return fetch("/graphql", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
+    body: JSON.stringify({ query, variables })
+  }).then(r => r.json());
+}
+
+function fetchTodos() {
+  const q = `{ listTodos { id title description time image } }`;
+  graphQLRequest(q).then(r => {
+    const list = r.data && r.data.listTodos ? r.data.listTodos : [];
+    const div = document.getElementById("todos");
+    div.innerHTML = list.map(t => `<div class="todo"><b>${t.title}</b><br/>${t.description || ""}<br/>${t.time}<br/>${t.image ? `<img src="${t.image}" width="150"/>` : ""}</div>`).join("");
+  }).catch(e => console.error(e));
+}
+
+function addTodo() {
+  const title = document.getElementById("title").value;
+  const description = document.getElementById("description").value;
+  const time = new Date(document.getElementById("time").value).toISOString();
+  const image = document.getElementById("image").value || null;
+  const q = `mutation Add($title: String!, $desc: String, $time: DateTime!, $img: String) {
+    addTodo(title: $title, description: $desc, time: $time, image: $img) { ok todo { id title } }
+  }`;
+  graphQLRequest(q, { title, desc: description, time, img: image }).then(r => {
+    if (r.errors) alert(r.errors.join("\n"));
+    fetchTodos();
+  }).catch(console.error);
+}
+
+function buyPro() {
+  const success = window.location.origin + "/?pro_success=1";
+  const cancel = window.location.origin + "/";
+  const q = `mutation Buy($s: String!, $c: String!) { buyPro(successUrl: $s, cancelUrl: $c) { checkoutSessionId } }`;
+  graphQLRequest(q, { s: success, c: cancel }).then(r => {
+    const id = r.data && r.data.buyPro && r.data.buyPro.checkoutSessionId;
+    if (!id) return alert("Failed to create checkout session: " + JSON.stringify(r));
+    // Open Stripe checkout (client side code would use Stripe.js; for the skeleton, we print the session id)
+    alert("Checkout session created (id): " + id + "\nUse Stripe test dashboard to complete payment or integrate Stripe.js.");
+  }).catch(console.error);
+}
+
+updateAuthDisplay();
+</script>
+</body>
+</html>
